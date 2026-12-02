@@ -262,6 +262,9 @@ function buildWeightsPanel() {
         CACHE_KEY + "_skaters_v2_" + s,
         CACHE_KEY + "_goalies_v2_" + s,
         CACHE_KEY + "_skater_realtime_v2_" + s,
+        CACHE_KEY + "_adv_scoring_" + s,
+        CACHE_KEY + "_adv_pct_" + s,
+        CACHE_KEY + "_adv_pp_" + s,
       );
     }
     await removeCacheKeys(keys);

@@ -1270,7 +1270,7 @@ async function fillAdvancedSection(tbody, playerID, tablePlayer, goalie, hooks =
     } else {
       // Phase 1: current season only — renders immediately.
       const [advMap, mpMap] = await Promise.all([
-        loadSkaterAdvanced(season),
+        loadSkaterAdvanced(season, playerID),
         loadMoneyPuckSkaters(season),
       ]);
       const isDefence =
@@ -1388,7 +1388,7 @@ async function fillAdvancedSection(tbody, playerID, tablePlayer, goalie, hooks =
       if (played.length > 0) {
         try {
           const [advH, mpH] = await Promise.all([
-            Promise.all(played.map((s) => loadSkaterAdvanced(s))),
+            Promise.all(played.map((s) => loadSkaterAdvanced(s, playerID))),
             Promise.all(played.map((s) => loadMoneyPuckSkaters(s))),
           ]);
           render(

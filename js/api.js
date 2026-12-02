@@ -422,24 +422,31 @@ async function loadRosterBirthDates() {
 
 ////// Advanced / luck-check sources (player card only, display-only)
 
-async function loadSkaterAdvanced(season) {
-  // Official NHL stats reports: shooting luck, possession, play-driving splits.
-  // Same host/proxy as the rest of the app (/api/ -> api.nhle.com).
+// The advanced reports cap every response at 100 rows, and their default
+// ordering does not match the points-sorted stats table. Filter by playerId
+// when we only need one player's card; fall back to full pagination otherwise.
+async function loadAdvancedReport(report, season, playerId) {
+  const exp = `cayenneExp=seasonId=${season}%20and%20gameTypeId=2`;
+  if (playerId != null) {
+    return fetchWithCache(
+      `/api/stats/rest/en/skater/${report}?limit=-1&${exp}%20and%20playerId=${encodeURIComponent(playerId)}`,
+      `${CACHE_KEY}_adv_${report}_v2_${season}_player_${playerId}`,
+    );
+  }
+  return fetchAllStatsPages(
+    `/api/stats/rest/en/skater/${report}?sort=playerId&dir=asc&${exp}`,
+    `${CACHE_KEY}_adv_${report}_v2_${season}_all`,
+  );
+}
+
+// Official NHL stats reports: shooting luck, possession, play-driving splits.
+// Same host/proxy as the rest of the app (/api/ -> api.nhle.com).
+async function loadSkaterAdvanced(season, playerId) {
   try {
-    const exp = `cayenneExp=seasonId=${season}%20and%20gameTypeId=2`;
     const [scoring, pct, pp] = await Promise.all([
-      fetchWithCache(
-        `/api/stats/rest/en/skater/scoringRates?limit=-1&${exp}`,
-        CACHE_KEY + "_adv_scoring_" + season,
-      ),
-      fetchWithCache(
-        `/api/stats/rest/en/skater/percentages?limit=-1&${exp}`,
-        CACHE_KEY + "_adv_pct_" + season,
-      ),
-      fetchWithCache(
-        `/api/stats/rest/en/skater/powerplay?limit=-1&${exp}`,
-        CACHE_KEY + "_adv_pp_" + season,
-      ),
+      loadAdvancedReport("scoringRates", season, playerId),
+      loadAdvancedReport("percentages", season, playerId),
+      loadAdvancedReport("powerplay", season, playerId),
     ]);
     const byId = new Map();
     for (const r of scoring || []) byId.set(r.playerId, { scoring: r });
