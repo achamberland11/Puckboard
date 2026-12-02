@@ -107,6 +107,128 @@ async function fetchWithCache(url, cacheKey, ttl = CACHE_TTL) {
   return result;
 }
 
+// The NHL stats REST endpoints cap every response at 100 rows even when
+// limit=-1 is requested. Walk the pages with `start` and merge the results.
+const STATS_PAGE_SIZE = 100;
+// The NHL API rate-limits bursts, even when only a few requests overlap.
+// Serialize stats requests with a small gap between them.
+const STATS_REQUEST_DELAY_MS = 100;
+let statsRequestChain = Promise.resolve();
+
+function queueStatsRequest(task) {
+  const result = statsRequestChain.then(task, task);
+  const pause = () =>
+    new Promise((resolve) => setTimeout(resolve, STATS_REQUEST_DELAY_MS));
+  statsRequestChain = result.then(pause, pause);
+  return result;
+}
+
+function retryDelayFor(response, attempt) {
+  const retryAfter = response?.headers?.get?.("retry-after");
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    if (Number.isFinite(seconds)) {
+      return Math.min(10000, Math.max(0, seconds * 1000));
+    }
+    const date = Date.parse(retryAfter);
+    if (Number.isFinite(date)) {
+      return Math.min(10000, Math.max(0, date - Date.now()));
+    }
+  }
+  return 500 * 2 ** attempt;
+}
+
+async function fetchStatsPage(url, retries = 3) {
+  return queueStatsRequest(async () => {
+    let lastErr = null;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      let response = null;
+      try {
+        response = await fetch(url);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return await response.json();
+      } catch (err) {
+        lastErr = err;
+        if (attempt < retries) {
+          await new Promise((resolve) =>
+            setTimeout(resolve, retryDelayFor(response, attempt)),
+          );
+        }
+      }
+    }
+    throw lastErr;
+  });
+}
+
+async function fetchAllStatsPages(baseUrl, cacheKey, ttl = CACHE_TTL) {
+  let cached = null;
+  try {
+    cached = await storageGet(cacheKey);
+  } catch (err) {
+    console.error("Cache read failed:", cacheKey, err);
+  }
+  if (cached && typeof cached === "object" && cached.data != null) {
+    if (Date.now() - cached.timestamp < (cached.ttl || ttl)) {
+      return cached.data;
+    }
+  }
+
+  const first = await fetchStatsPage(
+    `${baseUrl}&limit=${STATS_PAGE_SIZE}&start=0`,
+  );
+  const rows = Array.isArray(first.data) ? first.data.slice() : [];
+  const total = Number(first.total);
+  const pageCount =
+    Number.isFinite(total) && total > rows.length
+      ? Math.ceil(total / STATS_PAGE_SIZE)
+      : 1;
+
+  let complete = true;
+  for (let page = 1; page < pageCount; page++) {
+    const start = page * STATS_PAGE_SIZE;
+    try {
+      const next = await fetchStatsPage(
+        `${baseUrl}&limit=${STATS_PAGE_SIZE}&start=${start}`,
+      );
+      const pageRows = Array.isArray(next.data) ? next.data : [];
+      if (pageRows.length === 0) {
+        complete = false;
+        break;
+      }
+      rows.push(...pageRows);
+    } catch (err) {
+      complete = false;
+      console.error("Failed to load stats page:", start, baseUrl, err);
+      break;
+    }
+  }
+
+  // Sorting ties can shift between page requests; keep one record per player.
+  const seen = new Set();
+  const unique = [];
+  for (const row of rows) {
+    if (row && row.playerId != null) {
+      if (seen.has(row.playerId)) continue;
+      seen.add(row.playerId);
+    }
+    unique.push(row);
+  }
+
+  if (complete) {
+    try {
+      await storageSet(cacheKey, {
+        data: unique,
+        timestamp: Date.now(),
+        ttl,
+      });
+    } catch (err) {
+      console.error("Cache write failed:", cacheKey, err);
+    }
+  }
+
+  return unique;
+}
+
 function parseCSV(text) {
   const rows = [];
   let row = [];
@@ -169,8 +291,16 @@ function formatTOI(seconds) {
 
 async function loadPlayers(season) {
   try {
-    const url = `/api/stats/rest/en/skater/summary?limit=-1&sort=points&dir=desc&cayenneExp=seasonId=${season}%20and%20gameTypeId=2`;
-    const data = await fetchWithCache(url, CACHE_KEY + "_skaters_" + season);
+    const url = `/api/stats/rest/en/skater/summary?sort=playerId&dir=asc&cayenneExp=seasonId=${season}%20and%20gameTypeId=2`;
+    const data = await fetchAllStatsPages(
+      url,
+      CACHE_KEY + "_skaters_v2_" + season,
+    );
+    // Paginate on a unique key so tie ordering cannot shift between pages;
+    // restore the default points-descending display order afterwards.
+    data.sort(
+      (a, b) => (b.points || 0) - (a.points || 0) || a.playerId - b.playerId,
+    );
 
     return data.map((p) => ({
       Joueurs: p.skaterFullName,
@@ -196,8 +326,14 @@ async function loadPlayers(season) {
 
 async function loadGoalies(season) {
   try {
-    const url = `/api/stats/rest/en/goalie/summary?limit=-1&sort=wins&dir=desc&cayenneExp=seasonId=${season}%20and%20gameTypeId=2`;
-    const data = await fetchWithCache(url, CACHE_KEY + "_goalies_" + season);
+    const url = `/api/stats/rest/en/goalie/summary?sort=playerId&dir=asc&cayenneExp=seasonId=${season}%20and%20gameTypeId=2`;
+    const data = await fetchAllStatsPages(
+      url,
+      CACHE_KEY + "_goalies_v2_" + season,
+    );
+    data.sort(
+      (a, b) => (b.wins || 0) - (a.wins || 0) || a.playerId - b.playerId,
+    );
 
     return data.map((p) => ({
       Gardiens: p.goalieFullName,
@@ -230,8 +366,11 @@ async function loadPlayerLanding(playerId) {
 
 async function loadSkaterRealtime(season) {
   try {
-    const url = `/api/stats/rest/en/skater/realtime?limit=-1&sort=hits&dir=desc&cayenneExp=seasonId=${season}%20and%20gameTypeId=2`;
-    return await fetchWithCache(url, CACHE_KEY + "_skater_realtime_" + season);
+    const url = `/api/stats/rest/en/skater/realtime?sort=playerId&dir=asc&cayenneExp=seasonId=${season}%20and%20gameTypeId=2`;
+    return await fetchAllStatsPages(
+      url,
+      CACHE_KEY + "_skater_realtime_v2_" + season,
+    );
   } catch (err) {
     console.error("Failed to load skater realtime:", err);
     return [];

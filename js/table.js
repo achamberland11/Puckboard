@@ -45,6 +45,9 @@ const VALUE_COLS = [
   "RotoVal-Pace",
 ];
 
+const INITIAL_VISIBLE_ROWS = 150;
+const LOAD_MORE_STEP = 100;
+
 const HEADER_LABELS = {
   rankG: "G Rank",
   rankA: "A Rank",
@@ -411,181 +414,233 @@ function buildTable(data, options = {}) {
 
   const tbody = document.createElement("tbody");
 
+  const rankMaps = {};
+  const nbr = {};
+  const percentiles = {};
+  for (const col of VALUE_COLS) {
+    const sorted = [...data].sort(
+      (a, b) => (Number(a[col]) || 0) - (Number(b[col]) || 0),
+    );
+    rankMaps[col] = new Map(sorted.map((item, i) => [item, i]));
+    nbr[col] = sorted.length;
+    percentiles[col] = Math.floor(sorted.length / 10);
+  }
+
+  let visibleCount = Math.min(INITIAL_VISIBLE_ROWS, data.length);
+  let rowNumber = 0;
+
+  function appendRows(start, end) {
+    const fragment = document.createDocumentFragment();
+    const stop = Math.min(end, data.length);
+    for (let i = start; i < stop; i++) {
+      fragment.appendChild(buildRow(data[i]));
+    }
+    tbody.appendChild(fragment);
+  }
+
   function rebuildTbody() {
     tbody.innerHTML = "";
-    let index = 0;
+    rowNumber = 0;
+    visibleCount = Math.min(INITIAL_VISIBLE_ROWS, data.length);
+    appendRows(0, visibleCount);
+    updateFooter();
+  }
 
-    const rankMaps = {};
-    const nbr = {};
-    const percentiles = {};
-    for (const col of VALUE_COLS) {
-      const sorted = [...data].sort(
-        (a, b) => (Number(a[col]) || 0) - (Number(b[col]) || 0),
-      );
-      rankMaps[col] = new Map(sorted.map((item, i) => [item, i]));
-      nbr[col] = sorted.length;
-      percentiles[col] = Math.floor(sorted.length / 10);
+  function buildRow(item) {
+    const tr = document.createElement("tr");
+
+    const hidden = hiddenPlayers.has(item.ID);
+    if (!options.showHidden) tr.classList.toggle("row-hidden", hidden);
+    if (hidden) tr.classList.add("row-removed");
+
+    const tdOptions = document.createElement("td");
+    tdOptions.className = "col-options";
+
+    const playerName = item.Joueurs || item.Gardiens;
+    const slug = playerName.toLowerCase().replace(/\s+/g, "-");
+
+    let a = document.createElement("a");
+    a.textContent = "🔗";
+    a.href = `https://www.nhl.com/player/${slug}-${item.ID}`;
+    a.target = "_blank";
+    a.title = "Open player's NHL.com page (new tab)";
+
+    const hideBtn = document.createElement("button");
+    hideBtn.type = "button";
+    hideBtn.className = "hide-btn";
+    if (options.showHidden) {
+      hideBtn.textContent = "✔";
+      hideBtn.title = "Add back to list";
+      hideBtn.classList.add("restore-btn");
+      hideBtn.addEventListener("click", () => {
+        hiddenPlayers.delete(item.ID);
+        saveHidden();
+        tr.remove();
+      });
+    } else {
+      hideBtn.textContent = "❌";
+      hideBtn.title = "Hide player";
+      hideBtn.addEventListener("click", () => {
+        hiddenPlayers.add(item.ID);
+        saveHidden();
+        tr.classList.add("row-hidden");
+      });
     }
 
-    data.forEach((item) => {
-      const tr = document.createElement("tr");
+    const cmpBtn = document.createElement("button");
+    cmpBtn.type = "button";
+    cmpBtn.textContent = "⚖️";
+    cmpBtn.title = "Add to comparison";
+    cmpBtn.className = "compare-btn";
+    cmpBtn.classList.toggle("compare-on", isCompareSelected(item.ID));
+    cmpBtn.addEventListener("click", () => {
+      if (!toggleCompare(item.ID)) {
+        cmpBtn.textContent = "🙅";
+        setTimeout(() => (cmpBtn.textContent = "⚖️"), 900);
+        return;
+      }
+      cmpBtn.classList.toggle("compare-on", isCompareSelected(item.ID));
+      tr.classList.toggle(
+        "compare-selected",
+        isCompareSelected(item.ID),
+      );
+    });
 
-      {
-        const hidden = hiddenPlayers.has(item.ID);
-        if (!options.showHidden) tr.classList.toggle("row-hidden", hidden);
-        if (hidden) tr.classList.add("row-removed");
+    const hlBtn = document.createElement("button");
+    hlBtn.type = "button";
+    hlBtn.textContent = "⭐";
+    hlBtn.title = "Highlight player";
+    hlBtn.className = "highlight-btn";
+    hlBtn.classList.toggle("highlight-on", highlightedPlayers.has(item.ID));
+    hlBtn.addEventListener("click", () => {
+      if (highlightedPlayers.has(item.ID)) {
+        highlightedPlayers.delete(item.ID);
+      } else {
+        highlightedPlayers.add(item.ID);
+      }
+      hlBtn.classList.toggle(
+        "highlight-on",
+        highlightedPlayers.has(item.ID),
+      );
+      tr.classList.toggle(
+        "row-highlighted",
+        highlightedPlayers.has(item.ID),
+      );
+    });
 
-        const tdOptions = document.createElement("td");
-        tdOptions.className = "col-options";
+    tdOptions.appendChild(hideBtn);
+    tdOptions.appendChild(cmpBtn);
+    tdOptions.appendChild(hlBtn);
+    tr.appendChild(tdOptions);
 
-        const playerName = item.Joueurs || item.Gardiens;
-        const slug = playerName.toLowerCase().replace(/\s+/g, "-");
+    tdOptions.appendChild(a);
 
-        let a = document.createElement("a");
-        a.textContent = "🔗";
-        a.href = `https://www.nhl.com/player/${slug}-${item.ID}`;
-        a.target = "_blank";
-        a.title = "Open player's NHL.com page (new tab)";
+    if (isCompareSelected(item.ID)) tr.classList.add("compare-selected");
+    if (highlightedPlayers.has(item.ID)) tr.classList.add("row-highlighted");
 
-        const hideBtn = document.createElement("button");
-        hideBtn.type = "button";
-        hideBtn.className = "hide-btn";
-        if (options.showHidden) {
-          hideBtn.textContent = "✔";
-          hideBtn.title = "Add back to list";
-          hideBtn.classList.add("restore-btn");
-          hideBtn.addEventListener("click", () => {
-            hiddenPlayers.delete(item.ID);
-            saveHidden();
-            tr.remove();
-          });
+    if (!hidden || options.showHidden) {
+      const tdNum = document.createElement("td");
+      tdNum.textContent = ++rowNumber;
+      tr.appendChild(tdNum);
+    }
+
+    columns.forEach((col) => {
+      const td = document.createElement("td");
+      if (col === "Tier") {
+        const badge = tierBadgeEl(item[col]);
+        if (badge) td.appendChild(badge);
+        else td.textContent = "";
+      } else if (col === "Team") {
+        const slug = TEAM_SLUGS[item.Team];
+        if (slug) {
+          const a = document.createElement("a");
+          a.className = "team-link";
+          a.href = `https://www.dailyfaceoff.com/teams/${slug}/line-combinations`;
+          a.target = "_blank";
+          a.rel = "noopener";
+          a.textContent = item.Team;
+          td.appendChild(a);
         } else {
-          hideBtn.textContent = "❌";
-          hideBtn.title = "Hide player";
-          hideBtn.addEventListener("click", () => {
-            hiddenPlayers.add(item.ID);
-            saveHidden();
-            tr.classList.add("row-hidden");
-          });
+          td.textContent = item.Team == null ? "" : item.Team;
         }
-
-        const cmpBtn = document.createElement("button");
-        cmpBtn.type = "button";
-        cmpBtn.textContent = "⚖️";
-        cmpBtn.title = "Add to comparison";
-        cmpBtn.className = "compare-btn";
-        cmpBtn.classList.toggle("compare-on", isCompareSelected(item.ID));
-        cmpBtn.addEventListener("click", () => {
-          if (!toggleCompare(item.ID)) {
-            cmpBtn.textContent = "🙅";
-            setTimeout(() => (cmpBtn.textContent = "⚖️"), 900);
-            return;
-          }
-          cmpBtn.classList.toggle("compare-on", isCompareSelected(item.ID));
-          tr.classList.toggle(
-            "compare-selected",
-            isCompareSelected(item.ID),
-          );
-        });
-
-        const hlBtn = document.createElement("button");
-        hlBtn.type = "button";
-        hlBtn.textContent = "⭐";
-        hlBtn.title = "Highlight player";
-        hlBtn.className = "highlight-btn";
-        hlBtn.classList.toggle("highlight-on", highlightedPlayers.has(item.ID));
-        hlBtn.addEventListener("click", () => {
-          if (highlightedPlayers.has(item.ID)) {
-            highlightedPlayers.delete(item.ID);
-          } else {
-            highlightedPlayers.add(item.ID);
-          }
-          hlBtn.classList.toggle(
-            "highlight-on",
-            highlightedPlayers.has(item.ID),
-          );
-          tr.classList.toggle(
-            "row-highlighted",
-            highlightedPlayers.has(item.ID),
-          );
-        });
-
-        tdOptions.appendChild(hideBtn);
-        tdOptions.appendChild(cmpBtn);
-        tdOptions.appendChild(hlBtn);
-        tr.appendChild(tdOptions);
-
-        tdOptions.appendChild(a);
-
-        if (isCompareSelected(item.ID)) tr.classList.add("compare-selected");
-        if (highlightedPlayers.has(item.ID)) tr.classList.add("row-highlighted");
-
-        if (!hidden || options.showHidden) {
-          const tdNum = document.createElement("td");
-          tdNum.textContent = ++index;
-          tr.appendChild(tdNum);
+      } else {
+        const v = item[col];
+        td.textContent = v == null ? "" : v;
+        const rankKey = CATEGORY_RANKS[col];
+        if (rankKey && item[rankKey] != null) {
+          const rank = document.createElement("span");
+          rank.className = "cell-rank";
+          rank.textContent = `#${item[rankKey]}`;
+          td.appendChild(rank);
         }
       }
 
-      columns.forEach((col) => {
-        const td = document.createElement("td");
-        if (col === "Tier") {
-          const badge = tierBadgeEl(item[col]);
-          if (badge) td.appendChild(badge);
-          else td.textContent = "";
-        } else if (col === "Team") {
-          const slug = TEAM_SLUGS[item.Team];
-          if (slug) {
-            const a = document.createElement("a");
-            a.className = "team-link";
-            a.href = `https://www.dailyfaceoff.com/teams/${slug}/line-combinations`;
-            a.target = "_blank";
-            a.rel = "noopener";
-            a.textContent = item.Team;
-            td.appendChild(a);
-          } else {
-            td.textContent = item.Team == null ? "" : item.Team;
-          }
-        } else {
-          const v = item[col];
-          td.textContent = v == null ? "" : v;
-          const rankKey = CATEGORY_RANKS[col];
-          if (rankKey && item[rankKey] != null) {
-            const rank = document.createElement("span");
-            rank.className = "cell-rank";
-            rank.textContent = `#${item[rankKey]}`;
-            td.appendChild(rank);
-          }
-        }
+      td.classList.add(`col-${col}`);
 
-        td.classList.add(`col-${col}`);
+      if (VALUE_COLS.includes(col)) {
+        applyValueBanding(td, item, col, rankMaps[col], nbr[col], percentiles[col]);
+      }
 
-        if (VALUE_COLS.includes(col)) {
-          applyValueBanding(td, item, col, rankMaps[col], nbr[col], percentiles[col]);
-        }
+      if (col === "Joueurs" || col === "Gardiens") {
+        td.classList.add("cell-name");
+        td.addEventListener("click", () => {
+          // Side-panel navigation list: same players, same order as the
+          // table (hidden players excluded, unless in the Removed view).
+          const navList = data.filter(
+            (p) => options.showHidden || !hiddenPlayers.has(p.ID),
+          );
+          openPlayerCard(item, navList);
+        });
+      }
 
-        if (col === "Joueurs" || col === "Gardiens") {
-          td.classList.add("cell-name");
-          td.addEventListener("click", () => {
-            // Side-panel navigation list: same players, same order as the
-            // table (hidden players excluded, unless in the Removed view).
-            const navList = data.filter(
-              (p) => options.showHidden || !hiddenPlayers.has(p.ID),
-            );
-            openPlayerCard(item, navList);
-          });
-        }
-
-        tr.appendChild(td);
-      });
-
-      tbody.appendChild(tr);
+      tr.appendChild(td);
     });
+
+    return tr;
   }
+
+  const footer = document.createElement("div");
+  footer.className = "table-footer";
+
+  const status = document.createElement("span");
+  status.className = "table-status";
+  footer.appendChild(status);
+
+  const loadMoreBtn = document.createElement("button");
+  loadMoreBtn.type = "button";
+  loadMoreBtn.className = "button load-more-btn";
+  loadMoreBtn.title = "Render the next players in the table.";
+  footer.appendChild(loadMoreBtn);
+
+  function updateFooter() {
+    const shown = Math.min(visibleCount, data.length);
+    const remaining = Math.max(0, data.length - shown);
+    status.textContent = `Showing ${shown} of ${data.length} player${
+      data.length === 1 ? "" : "s"
+    }`;
+    loadMoreBtn.hidden = remaining === 0;
+    loadMoreBtn.textContent = `Load more (+${Math.min(
+      LOAD_MORE_STEP,
+      remaining,
+    )})`;
+  }
+
+  loadMoreBtn.addEventListener("click", () => {
+    const next = Math.min(visibleCount + LOAD_MORE_STEP, data.length);
+    if (next <= visibleCount) return;
+    const start = visibleCount;
+    visibleCount = next;
+    appendRows(start, visibleCount);
+    updateFooter();
+  });
+
   rebuildTbody();
 
   table.appendChild(tbody);
-  return table;
+  const fragment = document.createDocumentFragment();
+  fragment.appendChild(table);
+  fragment.appendChild(footer);
+  return fragment;
 }
 
 function buildColumnToggleRow(columns) {

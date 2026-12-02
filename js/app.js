@@ -253,11 +253,18 @@ function buildWeightsPanel() {
 
 (async () => {
   document.getElementById("refreshBtn").addEventListener("click", async () => {
-    await removeCacheKeys([
-      CACHE_KEY + "_skaters_" + seasons[0],
-      CACHE_KEY + "_goalies_" + seasons[0],
-      CACHE_KEY + "_skater_realtime_" + seasons[0],
-    ]);
+    const keys = [];
+    for (const s of seasons) {
+      keys.push(
+        CACHE_KEY + "_skaters_" + s,
+        CACHE_KEY + "_goalies_" + s,
+        CACHE_KEY + "_skater_realtime_" + s,
+        CACHE_KEY + "_skaters_v2_" + s,
+        CACHE_KEY + "_goalies_v2_" + s,
+        CACHE_KEY + "_skater_realtime_v2_" + s,
+      );
+    }
+    await removeCacheKeys(keys);
     location.reload();
   });
 
